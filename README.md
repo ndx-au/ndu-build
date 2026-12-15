@@ -79,6 +79,9 @@ The snapshot reads current tracked files from the working tree, so staged and
 unstaged edits are both included. Deleted files are absent. Repeat
 `--include` for each new, unignored, repo-relative file. The transfer skips
 common credential names and suffixes, VCS metadata and target directories.
+Both client and worker reject standard OpenSSH private-key basenames and
+Git’s `.git-credentials` store at any depth. An explicit include matching
+the exclusion rules fails submission.
 It rejects link entries, special files and paths that escape the snapshot.
 Always review tracked and explicitly selected files for private content
 before sending them. Name filtering cannot identify secrets stored in

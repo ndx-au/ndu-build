@@ -22,6 +22,11 @@ MEMBER_LIMIT = 10000
 HEADER_LIMIT = 4096
 TASKS = ("check", "test", "build", "release")
 ARTIFACT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
+EXCLUDED_PATH_PARTS = {
+    ".git", ".hg", ".svn", "target", ".ssh", ".gnupg", ".aws",
+    ".netrc", ".git-credentials", "credentials", "credentials.toml",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_xmss",
+}
 
 
 def validated_path(name):
@@ -30,8 +35,7 @@ def validated_path(name):
         raise ValueError(f"invalid archive path {name!r}")
     if any(
         part == ".."
-        or part.lower() in {".git", ".hg", ".svn", "target", ".ssh", ".gnupg", ".aws",
-                            ".netrc", "credentials", "credentials.toml", "id_rsa", "id_ed25519"}
+        or part.lower() in EXCLUDED_PATH_PARTS
         or part.lower().startswith(".env")
         or part.lower().endswith((".pem", ".key", ".p12", ".pfx"))
         for part in path.parts
