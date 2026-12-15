@@ -23,6 +23,11 @@ Pin the Rust toolchain to the suite's agreed version while retaining the documen
 
 **Exit gate.** Isolated SSH trials include uncommitted source, exclude secrets and build outputs, refuse contention consistently, survive interrupted uploads, and bound cleanup after SSH disconnect or job timeout. Verify job and artifact isolation, worker-owned paths, archive validation, size bounds, and executable behavior on a real Cargo fixture. Confirm the client protocol is usable by NDU without embedding host-specific defaults.
 
+**Workslices**
+
+- P01-S01 — [Trusted SSH submission](https://github.com/ndx-au/ndu-build/issues/4) · depends on P00-S02
+- P01-S02 — [Independent SSH verification](https://github.com/ndx-au/ndu-build/issues/5) · depends on P01-S01
+
 ## P02 · Cache and real-worker qualification
 
 **Prerequisite.** P01 trusted worker contract for remote trials. Cache experiments can proceed against P00 locally.
@@ -30,3 +35,9 @@ Pin the Rust toolchain to the suite's agreed version while retaining the documen
 **Outcome.** Document pinned toolchain setup, durable dependency cache and optional sccache. Prepare provisioning separately through the reviewed infrastructure pipeline after a pinned worker artifact exists. Retain private field evidence for operator-owned workers.
 
 **Exit gate.** Compare serial cold and warm build/test runs with and without sccache on equivalent workloads. Measure end-to-end time, compiler cache hits, disk use and worker overhead separately. Keep caching opt-in until results demonstrate benefit. For representative lab workloads verify contention, cancellation, clean recovery and passive Resource Cop attribution through delayed writeback. Deployment and live qualification need an approved worker and exact-plan review in the infrastructure repository.
+
+**Workslices**
+
+- P02-S01 — [Cache setup and matched measurements](https://github.com/ndx-au/ndu-build/issues/6) · depends on P00-S02, P01-S02 for remote measurements
+- P02-S02 — [Persistent worker qualification](https://github.com/ndx-au/ndu-build/issues/7) · depends on P01-S02, P02-S01 and approved deployment
+- P02-S03 — [Independent worker qualification review](https://github.com/ndx-au/ndu-build/issues/8) · depends on P02-S01 and P02-S02
