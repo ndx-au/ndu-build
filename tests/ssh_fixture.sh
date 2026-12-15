@@ -15,7 +15,8 @@ chmod 755 "$work"
 sudo useradd -M -d "$work/worker" -s /bin/bash "$server_user"
 sudo passwd -d "$server_user" >/dev/null
 sudo install -d -m 700 -o "$server_user" "$work/worker"
-sudo install -d -m 755 "$work/bin" /run/sshd
+install -d -m 755 "$work/bin"
+sudo install -d -m 755 /run/sshd
 sudo install -m 755 target/debug/ndu-build scripts/ndu-build-ssh "$work/bin"
 # Use the runner's installed toolchain without granting the worker access to runner files.
 sudo cp -a --reflink=auto "$(rustc --print sysroot)" "$work/toolchain"
