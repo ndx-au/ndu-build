@@ -10,6 +10,11 @@ Pin the Rust toolchain to the suite's agreed version while retaining the documen
 
 **Exit gate.** Exercise normal success, normal failure, concurrent busy rejection, interrupt and timeout through the CLI. The worker only releases the lock when the job has exited and its children are cleaned up. A known-bad fixture must catch early unlock or a surviving child. Document the supervisor failure model and the operational recovery procedure for uncatchable termination.
 
+**Workslices**
+
+- P00-S01 — [Supervise Cargo lifetime](https://github.com/ndx-au/ndu-build/issues/2)
+- P00-S02 — [Independent lifecycle verification](https://github.com/ndx-au/ndu-build/issues/3) · depends on P00-S01
+
 ## P01 · Trusted SSH worker
 
 **Prerequisite.** P00 lifecycle contract verified.
