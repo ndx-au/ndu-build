@@ -113,6 +113,11 @@ by that many raw artifact bytes. The Git snapshot and protocol are handled by
 the installed script, so an NDU client can invoke the `submit` CLI without
 constructing any SSH command or parsing the wire format.
 
+## Worker toolchain and caches
+
+For pinned Rust worker setup, dependency caching and optional sccache, see
+[Worker caches](docs/worker-cache.md).
+
 ## Development and CI
 
 From the repository root, run the same checks as [CI](.github/workflows/ci.yml).
@@ -131,7 +136,7 @@ Contributions should include a reproducible worker scenario and a regression tes
 
 ## Next experiments
 
-- Measure cold and warm builds with and without sccache, including end-to-end test time.
+- Qualify the cache and cleanup behavior on an approved persistent worker using real build and test jobs.
 - Compare bounded waiting with immediate busy responses under concurrent submissions.
 
 ## License
