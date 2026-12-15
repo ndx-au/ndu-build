@@ -4,7 +4,7 @@ A small Rust CLI for running Cargo jobs one at a time on a shared build worker.
 
 Two developers can start builds in different worktrees at the same time. Cargo's target-directory lock alone cannot coordinate those separate output directories. **ndu-build** gives cooperating clients a shared worker slot, returns a clear busy result to the second client and records how long each accepted job took.
 
-The prototype runs locally on the machine where you invoke it. It works independently of the NDU suite, a GitHub account or a network service.
+The worker supports local invocation and optional SSH submission. It works independently of the NDU suite and a GitHub account.
 
 ## Try it
 
@@ -44,7 +44,7 @@ The example path is the default. Its parent must exist and be writable. Keep the
 | Invalid arguments | Returns 2 with usage on stderr |
 | Local setup or launch error | Returns 1 with a diagnostic on stderr |
 
-Only participating callers sharing the same lock are serialized. Cargo's job limit does not cap test threads, linker memory or other processes. The CLI does not queue requests, enforce host quotas, sandbox builds, upload source or provide remote execution. Run only trusted checkouts.
+Only participating callers sharing the same lock are serialized. Cargo's job limit does not cap test threads, linker memory or other processes. The CLI does not queue requests, enforce host quotas or sandbox builds. Run only trusted checkouts.
 
 ## Cancellation and recovery
 
@@ -53,6 +53,62 @@ Set `NDU_BUILD_TIMEOUT_SECS` to a positive integer to override the default 30-mi
 This supervision assumes build processes stay in their assigned group and use the worker identity. Jobs that daemonize or change identity or process group are unsupported. The deadline starts termination. A process stuck in an uninterruptible kernel wait can hold the slot longer.
 
 If the worker is killed with SIGKILL or crashes, the kernel releases the lock when the worker dies. Stop new submissions before retrying. Inspect processes for any surviving Cargo job and its descendants, verify the job group belongs to the interrupted worker, and stop that group through the host’s normal operational procedure. Resume submissions after the group is gone and the worker slot can be acquired. Keep the same lock file in place throughout recovery.
+
+## Trusted SSH submission
+
+Install the executable [scripts/ndu-build-ssh](scripts/ndu-build-ssh) on the
+client and on the Linux worker's noninteractive SSH PATH. The worker also
+needs `ndu-build`, Cargo, a Rust toolchain and Python 3. Use a dedicated,
+unprivileged worker account and a verified host key. The client uses normal
+OpenSSH config aliases with strict host key checking and disables forwarding
+and connection sharing. The remote command is always `ndu-build-ssh serve`.
+It can be the fixed command for a dedicated SSH key. Authorize only operators
+who may execute arbitrary trusted project build scripts and tests as that
+account. Per-job directories separate ordinary build outputs. They provide
+no boundary against malicious code running under the same UID.
+
+From a Git checkout with a root Cargo workspace:
+
+```sh
+ndu-build-ssh submit my-worker test
+ndu-build-ssh submit my-worker check --include src/new_module.rs
+ndu-build-ssh submit my-worker release --artifact my-tool --output ./my-tool
+```
+
+The snapshot reads current tracked files from the working tree, so staged and
+unstaged edits are both included. Deleted files are absent. Repeat
+`--include` for each new, unignored, repo-relative file. The transfer skips
+common credential names and suffixes, VCS metadata and target directories.
+It rejects link entries, special files and paths that escape the snapshot.
+Always review tracked and explicitly selected files for private content
+before sending them. Name filtering cannot identify secrets stored in
+ordinary source and configuration files. Submodules and symlinks are
+unsupported. Maximum upload is 128 MiB, with at most 10,000 files and 32 MiB
+per source file.
+
+Worker state defaults to a private directory at `~/.ndu-build-jobs`.
+An operator can set `NDU_BUILD_JOB_ROOT` to a different absolute private
+directory whose parent already exists. All workers must share the same
+`NDU_BUILD_LOCK` path. Cargo uses a private target directory per job. The
+upload is allowed up to two minutes. The existing worker deadline applies
+after upload. The client holds SSH stdin open until completion. EOF or
+unexpected input during a running build cancels it using the worker's
+supervised shutdown. If a wrapper is killed uncatchably, use the recovery
+procedure above, then remove the abandoned job directory.
+
+The client relays Cargo stderr live. It emits one JSON result on stdout and
+returns the worker status, including busy 75 and timeout 124. Transport or
+validation failures emit a stderr diagnostic and return 1. Release artifact
+retrieval accepts one executable basename from the private release directory
+up to 128 MiB. The client publishes it to a new local output file after the
+full response and SSH exit status agree. An existing output path is refused.
+
+The version 1 wire format uses one JSON line carrying task, artifact name and
+upload byte count, followed by a regular-file USTAR archive. The server returns
+one JSON line containing the worker result and artifact byte count, followed
+by that many raw artifact bytes. The Git snapshot and protocol are handled by
+the installed script, so an NDU client can invoke the `submit` CLI without
+constructing any SSH command or parsing the wire format.
 
 ## Development and CI
 

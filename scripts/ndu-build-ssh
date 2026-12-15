@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Submit a trusted Cargo checkout over a verified SSH connection."""
+
+import argparse
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import select
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+
+LIMIT = 128 * 1024 * 1024
+FILE_LIMIT = 32 * 1024 * 1024
+MEMBER_LIMIT = 10000
+HEADER_LIMIT = 4096
+TASKS = ("check", "test", "build", "release")
+ARTIFACT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
+
+
+def validated_path(name):
+    path = PurePosixPath(name)
+    if not path.parts or path.is_absolute() or path.as_posix() != name:
+        raise ValueError(f"invalid archive path {name!r}")
+    if any(
+        part == ".."
+        or part.lower() in {".git", ".hg", ".svn", "target", ".ssh", ".gnupg", ".aws",
+                            ".netrc", "credentials", "credentials.toml", "id_rsa", "id_ed25519"}
+        or part.lower().startswith(".env")
+        or part.lower().endswith((".pem", ".key", ".p12", ".pfx"))
+        for part in path.parts
+    ) or any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in name):
+        raise ValueError(f"excluded or unsafe archive path {name!r}")
+    return path
+
+
+def archive(root, includes, output):
+    def paths(*args):
+        return {
+            os.fsdecode(value)
+            for value in subprocess.check_output(["git", *args], cwd=root).split(b"\0")
+            if value
+        }
+
+    tracked = paths("ls-files", "-z", "--cached")
+    new = paths("ls-files", "-z", "--others", "--exclude-standard") if includes else set()
+    if set(includes) - new:
+        raise ValueError("--include requires an explicit untracked, non-ignored file")
+    members = sorted(tracked | set(includes))
+    if len(members) > MEMBER_LIMIT:
+        raise ValueError("too many snapshot entries")
+    with tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as stream:
+        for name in members:
+            try:
+                relative = validated_path(name)
+            except ValueError:
+                if name in includes:
+                    raise
+                continue
+            source = root / relative
+            # Never follow a directory symlink in a changed checkout.
+            for parent in source.parents:
+                if parent == root:
+                    break
+                if parent.is_symlink():
+                    raise ValueError(f"symlink parent in snapshot: {name!r}")
+            try:
+                metadata = source.lstat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ValueError(f"snapshot entries must be regular files: {name!r}")
+            entry = tarfile.TarInfo(name)
+            entry.mode = 0o755 if metadata.st_mode & 0o111 else 0o644
+            entry.size = metadata.st_size
+            if entry.size > FILE_LIMIT or output.tell() + entry.size > LIMIT:
+                raise ValueError("snapshot exceeds size limit")
+            with open_regular(source) as payload:
+                stream.addfile(entry, payload)
+    if output.tell() > LIMIT:
+        raise ValueError("snapshot exceeds wire size limit")
+
+
+def open_regular(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError("expected a regular file")
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def extract(payload, checkout):
+    with tarfile.open(fileobj=payload, mode="r|") as stream:
+        for number, entry in enumerate(stream, 1):
+            if number > MEMBER_LIMIT or entry.size < 0 or entry.size > FILE_LIMIT:
+                raise ValueError("archive member limit exceeded")
+            relative = validated_path(entry.name)
+            if entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
+                raise ValueError("archive members must be regular files")
+            destination = checkout / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with stream.extractfile(entry) as source, destination.open("xb") as target:
+                shutil.copyfileobj(source, target)
+                if target.tell() != entry.size:
+                    raise ValueError("truncated archive member")
+            destination.chmod(0o700 if entry.mode & 0o111 else 0o600)
+
+
+def transfer(source, destination, size):
+    while size:
+        chunk = source.read(min(size, 65536))
+        if not chunk:
+            raise ValueError("truncated transfer")
+        destination.write(chunk)
+        size -= len(chunk)
+
+
+def header(stream):
+    line = stream.readline(HEADER_LIMIT + 1)
+    if len(line) > HEADER_LIMIT or not line.endswith(b"\n"):
+        raise ValueError("missing or oversized protocol header")
+    parsed = json.loads(line)
+    if not isinstance(parsed, dict):
+        raise ValueError("expected a JSON protocol object")
+    return parsed
+
+
+def send_header(stream, value):
+    stream.write(json.dumps(value, separators=(",", ":")).encode() + b"\n")
+    stream.flush()
+
+
+def bytes_field(value, limit):
+    if type(value) is not int or not 0 <= value <= limit:
+        raise ValueError("invalid protocol byte count")
+    return value
+
+
+def validate_task(task, artifact):
+    if task not in TASKS:
+        raise ValueError("unsupported Cargo task")
+    if artifact is not None and (
+        task != "release" or not isinstance(artifact, str) or not ARTIFACT_NAME.fullmatch(artifact)
+    ):
+        raise ValueError("artifact must be one release binary basename")
+
+
+def upload_interrupted(signum, _frame):
+    raise InterruptedError(f"upload interrupted by signal {signum}")
+
+
+def supervise(source, checkout, target, result_file, task, cancelled):
+    with subprocess.Popen(
+        ["ndu-build", task], cwd=checkout, stdin=subprocess.DEVNULL, stdout=result_file,
+        env=dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target)),
+    ) as worker:
+        try:
+            while worker.poll() is None:
+                if cancelled() or select.select([source], [], [], 0.1)[0]:
+                    # Input is held open with no further bytes until the result is read.
+                    raise InterruptedError("SSH client disconnected or sent unexpected data")
+            return worker.returncode
+        finally:
+            if worker.poll() is None:
+                worker.terminate()
+                worker.wait()
+
+
+def serve(source, sink):
+    root = Path(os.environ.get("NDU_BUILD_JOB_ROOT", Path.home() / ".ndu-build-jobs"))
+    if not root.is_absolute():
+        raise ValueError("worker job root must be absolute")
+    root.mkdir(mode=0o700, exist_ok=True)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("worker job root must be a private directory owned by the worker")
+    with tempfile.TemporaryDirectory(dir=root, prefix="job.") as directory:
+        job = Path(directory)
+        checkout = job / "source"
+        checkout.mkdir()
+        target = job / "target"
+        signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+        for kind in (*signals, signal.SIGALRM):
+            signal.signal(kind, upload_interrupted)
+        signal.alarm(120)
+        try:
+            request = header(source)
+            task, artifact = request.get("task"), request.get("artifact")
+            validate_task(task, artifact)
+            if request.get("version") != 1:
+                raise ValueError("unsupported SSH protocol version")
+            with tempfile.TemporaryFile(dir=job) as payload:
+                transfer(source, payload, bytes_field(request.get("bytes"), LIMIT))
+                payload.seek(0)
+                extract(payload, checkout)
+        finally:
+            signal.alarm(0)
+
+        interrupted = False
+
+        def cancel(_kind, _frame):
+            nonlocal interrupted
+            interrupted = True
+
+        for kind in signals:
+            signal.signal(kind, cancel)
+        with tempfile.TemporaryFile(dir=job) as result_file:
+            code = supervise(source, checkout, target, result_file, task, lambda: interrupted)
+            result_file.seek(0)
+            result = header(result_file)
+            if result_file.read(1):
+                raise ValueError("unexpected worker stdout after result")
+        if artifact is not None and code == 0:
+            release = target / "release"
+            if target.is_symlink() or release.is_symlink():
+                raise ValueError("artifact directory is a symbolic link")
+            with open_regular(release / artifact) as product:
+                size = bytes_field(os.fstat(product.fileno()).st_size, LIMIT)
+                if size == 0:
+                    raise ValueError("empty release artifact")
+                send_header(sink, {"version": 1, "result": result, "bytes": size})
+                transfer(product, sink, size)
+        else:
+            send_header(sink, {"version": 1, "result": result, "bytes": 0})
+        sink.flush()
+    return code
+
+
+def submit(args):
+    validate_task(args.task, args.artifact)
+    if bool(args.artifact) != bool(args.output):
+        raise ValueError("--artifact and --output must be provided together")
+    if args.output is not None and os.path.lexists(args.output):
+        raise ValueError("artifact output already exists")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", args.alias):
+        raise ValueError("expected an SSH config alias")
+    root = Path(os.fsdecode(subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"]).rstrip(b"\n")
+    ))
+    ssh = [
+        "ssh", "-T", "-oBatchMode=yes", "-oForwardAgent=no", "-oForwardX11=no",
+        "-oStrictHostKeyChecking=yes", "-oClearAllForwardings=yes", "-oControlPath=none",
+        "-oConnectTimeout=10", "-oServerAliveInterval=5", "-oServerAliveCountMax=3",
+        args.alias, "ndu-build-ssh serve",
+    ]
+    with tempfile.TemporaryFile() as payload:
+        archive(root, args.include, payload)
+        size = payload.tell()
+        payload.seek(0)
+        process = subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            send_header(process.stdin, {
+                "version": 1, "task": args.task, "bytes": size, "artifact": args.artifact,
+            })
+            transfer(payload, process.stdin, size)
+            process.stdin.flush()
+            response = header(process.stdout)
+            if response.get("version") != 1 or not isinstance(response.get("result"), dict):
+                raise ValueError("invalid worker response")
+            length = bytes_field(response.get("bytes"), LIMIT)
+            result = response["result"]
+            code = result.get("exit_code", 75 if result.get("status") == "busy" else None)
+            if type(code) is not int or not 0 <= code <= 254 or result.get("task") != args.task:
+                raise ValueError("invalid worker result")
+            if bool(length) != (args.artifact is not None and code == 0):
+                raise ValueError("unexpected artifact response")
+            if length:
+                with tempfile.TemporaryDirectory(dir=args.output.parent) as staging:
+                    product = Path(staging) / "artifact"
+                    with product.open("xb") as output:
+                        transfer(process.stdout, output, length)
+                    verify_exit(process, code)
+                    product.chmod(0o700)
+                    os.link(product, args.output)
+            else:
+                verify_exit(process, code)
+            print(json.dumps(result, separators=(",", ":")))
+            return code
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            try:
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
+            process.stdout.close()
+
+
+def verify_exit(process, expected):
+    if process.stdout.read(1) or process.wait() != expected:
+        raise ValueError("worker response disagrees with SSH exit status")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    client = modes.add_parser("submit")
+    client.add_argument("alias")
+    client.add_argument("task", choices=TASKS)
+    client.add_argument("--include", action="append", default=[], metavar="REPO_RELATIVE_PATH")
+    client.add_argument("--artifact")
+    client.add_argument("--output", type=Path)
+    modes.add_parser("serve")
+    args = parser.parse_args()
+    try:
+        if args.mode == "serve":
+            return serve(sys.stdin.buffer, sys.stdout.buffer)
+        for kind in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(kind, upload_interrupted)
+        return submit(args)
+    except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+        print(f"ndu-build-ssh: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
