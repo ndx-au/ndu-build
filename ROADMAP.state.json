@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repository": "ndx-au/ndu-build",
-  "reconciled_at": "2026-12-15T21:44:24Z",
+  "reconciled_at": "2026-12-15T21:51:12Z",
   "roadmap_sha256": "6bd769d34e366c29d4de97c9c5d8e01b7f4493882ba73ca32d0ca1a0be437fc6",
   "phases": {
     "P00": {
       "planned": true,
-      "complete": false,
+      "complete": true,
       "slices": [
         {
           "id": "P00-S01",
@@ -28,12 +28,15 @@
           "required": true,
           "issue": 3,
           "url": "https://github.com/ndx-au/ndu-build/issues/3",
-          "state": "open",
-          "state_reason": null,
-          "updated_at": "2026-12-15T21:44:23Z",
-          "evidence": [],
+          "state": "closed",
+          "state_reason": "completed",
+          "updated_at": "2026-12-15T21:51:06Z",
+          "evidence": [
+            "https://github.com/ndx-au/ndu-build/issues/3#issuecomment-7751013978"
+          ],
           "comments": [
-            "https://github.com/ndx-au/ndu-build/issues/3#issuecomment-7750842325"
+            "https://github.com/ndx-au/ndu-build/issues/3#issuecomment-7750842325",
+            "https://github.com/ndx-au/ndu-build/issues/3#issuecomment-7751013978"
           ]
         }
       ]
