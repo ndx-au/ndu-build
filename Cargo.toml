@@ -10,3 +10,7 @@ publish = false
 [workspace]
 members = ["fixtures/counter"]
 resolver = "3"
+
+[dependencies]
+libc = "0.2"
+signal-hook = "0.3"
