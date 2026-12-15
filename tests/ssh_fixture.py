@@ -31,8 +31,8 @@ def worker(*args):
                    stdout=subprocess.PIPE).stdout
 
 
-def ready(path, expected=True):
-    deadline = time.monotonic() + 9
+def ready(path, expected=True, seconds=9):
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         found = worker("find", str(work / "worker"), "-name", path).splitlines()
         if bool(found) == expected:
@@ -59,6 +59,10 @@ Path("src").mkdir()
 Path("src/main.rs").write_text('fn main() { println!("clean"); }\n')
 command("cargo", "generate-lockfile", "--offline")
 command("git", "add", "Cargo.toml", "Cargo.lock", "src/main.rs")
+wrong_host = subprocess.run(
+    [script, "submit", "wrong-host", "check"], text=True, capture_output=True, timeout=10,
+)
+assert wrong_host.returncode != 0 and "HOST IDENTIFICATION HAS CHANGED" in wrong_host.stderr
 result = client("check")
 assert result.returncode == 0, result
 assert json.loads(result.stdout)["status"] == "passed"
@@ -127,7 +131,7 @@ with subprocess.Popen(
     pid = int(worker("cat", marker))
     active.terminate()
     assert active.wait(timeout=10) != 0
-    ready("job.*", expected=False)
+    ready("job.*", expected=False, seconds=2)
     # A SIGKILL watchdog on only the local client would fail this assertion.
     assert not Path(f"/proc/{pid}").exists()
 timed = client("check", "--include", "src/message.rs")

@@ -18,7 +18,7 @@ sudo install -d -m 700 -o "$server_user" "$work/worker"
 sudo install -d -m 755 "$work/bin" /run/sshd
 sudo install -m 755 target/debug/ndu-build scripts/ndu-build-ssh "$work/bin"
 # Use the runner's installed toolchain without granting the worker access to runner files.
-sudo cp -al "$(rustc --print sysroot)" "$work/toolchain"
+sudo cp -a --reflink=auto "$(rustc --print sysroot)" "$work/toolchain"
 ssh-keygen -qt ed25519 -N '' -f "$work/client-key"
 ssh-keygen -qt ed25519 -N '' -f "$work/server-key"
 sudo install -o "$server_user" -m 600 "$work/client-key.pub" "$work/worker/authorized_keys"
@@ -51,6 +51,18 @@ printf '[127.0.0.1]:%s %s\n' "$port" "$(cat "$work/server-key.pub")" > "$work/kn
 cat > "$work/ssh_config" <<EOF
 Host fixture
     HostName 127.0.0.1
+    Port $port
+    User $server_user
+    IdentityFile $work/client-key
+    IdentitiesOnly yes
+    StrictHostKeyChecking yes
+    UserKnownHostsFile $work/known_hosts
+EOF
+printf 'wrong-host %s\n' "$(cat "$work/client-key.pub")" >> "$work/known_hosts"
+cat >> "$work/ssh_config" <<EOF
+Host wrong-host
+    HostName 127.0.0.1
+    HostKeyAlias wrong-host
     Port $port
     User $server_user
     IdentityFile $work/client-key
