@@ -1,11 +1,11 @@
 # Full-auto exit report
 
-- **Repository** ·  ()
+- **Repository** · `ndx-au/ndu-build` (`main`)
 - **Started UTC** · 2026-12-15T21:39:34Z
 - **Finished UTC** · 2026-12-15T22:38:17Z
-- **Start revision** · 
-- **End evidence revision** ·  before exit bookkeeping
-- **Overall outcome** · 
+- **Start revision** · `536ace8`
+- **End evidence revision** · `fec62db` before exit bookkeeping
+- **Overall outcome** · `PARTIAL_WITH_BLOCKERS`
 - **Phases** · 2 clean · 1 partial · 0 blocked · 0 unplanned
 
 ## Phase outcomes
