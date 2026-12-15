@@ -67,8 +67,7 @@ result = client("check")
 assert result.returncode == 0, result
 assert json.loads(result.stdout)["status"] == "passed"
 Path("src/main.rs").write_text(
-    'mod message; fn main() { println!("{}", message::TEXT); '
-    'assert!(!std::path::Path::new(".env").exists()); }\n'
+    'mod message; fn main() { println!("{}", message::TEXT); }\n'
 )
 Path("src/message.rs").write_text('pub const TEXT: &str = "dirty snapshot";\n')
 # Compile-time presence checks verify exclusions without copying the payloads.
