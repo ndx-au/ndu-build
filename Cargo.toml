@@ -1,0 +1,12 @@
+[package]
+name = "ndu-build"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Serialize local Cargo jobs and report elapsed time"
+publish = false
+
+[workspace]
+members = ["fixtures/counter"]
+resolver = "3"
